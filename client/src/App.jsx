@@ -1,26 +1,89 @@
+import { gql } from "@apollo/client";
+import { useApolloClient } from "@apollo/client/react";
 import { useEffect, useState } from "react";
 import { Link, Navigate, Route, Routes, useNavigate } from "react-router-dom";
 
-const API_BASE_URL = "http://localhost:3000";
+const SESSION_USER_QUERY = gql`
+  query SessionUser {
+    me {
+      id
+      email
+      role
+    }
+  }
+`;
+
+const LOGIN_MUTATION = gql`
+  mutation Login($email: String!, $password: String!) {
+    login(email: $email, password: $password) {
+      user {
+        id
+        email
+        role
+      }
+    }
+  }
+`;
+
+const NOTES_QUERY = gql`
+  query Notes {
+    notes {
+      id
+      title
+      text
+      sharedWithEmails
+      createdByUserId
+      createdByEmail
+    }
+  }
+`;
+
+const CREATE_NOTE_MUTATION = gql`
+  mutation CreateNote(
+    $title: String!
+    $text: String!
+    $sharedWithEmails: [String!]
+  ) {
+    createNote(title: $title, text: $text, sharedWithEmails: $sharedWithEmails) {
+      id
+      title
+      text
+      sharedWithEmails
+      createdByUserId
+      createdByEmail
+    }
+  }
+`;
+
+const LOGOUT_MUTATION = gql`
+  mutation Logout {
+    logout
+  }
+`;
+
+const ADMIN_USERS_QUERY = gql`
+  query AdminUsers {
+    adminUsers {
+      id
+      email
+      role
+    }
+  }
+`;
 
 function useAuth() {
+  const client = useApolloClient();
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     async function loadSession() {
       try {
-        const response = await fetch(`${API_BASE_URL}/api/auth/me`, {
-          credentials: "include",
+        const { data } = await client.query({
+          query: SESSION_USER_QUERY,
+          fetchPolicy: "network-only",
         });
-
-        if (!response.ok) {
-          setUser(null);
-          return;
-        }
-
-        const data = await response.json();
-        setUser(data.user);
+        setUser(data.me);
       } catch (_error) {
         setUser(null);
       } finally {
@@ -29,7 +92,7 @@ function useAuth() {
     }
 
     loadSession();
-  }, []);
+  }, [client]);
 
   return { user, setUser, loading };
 }
@@ -48,6 +111,7 @@ function AdminRoute({ user, loading, children }) {
 }
 
 function LoginPage({ user, onLoginSuccess }) {
+  const client = useApolloClient();
   const navigate = useNavigate();
   const [email, setEmail] = useState("alice@example.com");
   const [password, setPassword] = useState("Test#1234");
@@ -62,23 +126,14 @@ function LoginPage({ user, onLoginSuccess }) {
     setSubmitting(true);
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/auth/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ email, password }),
+      const { data } = await client.mutate({
+        mutation: LOGIN_MUTATION,
+        variables: { email, password },
       });
-
-      const data = await response.json();
-      if (!response.ok) {
-        setError(data.message || "Login failed.");
-        return;
-      }
-
-      onLoginSuccess(data.user);
+      onLoginSuccess(data.login.user);
       navigate("/", { replace: true });
-    } catch (_error) {
-      setError("Could not reach server.");
+    } catch (requestError) {
+      setError(requestError.message || "Could not reach server.");
     } finally {
       setSubmitting(false);
     }
@@ -118,6 +173,7 @@ function LoginPage({ user, onLoginSuccess }) {
 }
 
 function NotesPage({ user, onLogout }) {
+  const client = useApolloClient();
   const [notes, setNotes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -129,19 +185,13 @@ function NotesPage({ user, onLogout }) {
   async function loadNotes() {
     try {
       setError("");
-      const response = await fetch(`${API_BASE_URL}/api/notes`, {
-        credentials: "include",
+      const { data } = await client.query({
+        query: NOTES_QUERY,
+        fetchPolicy: "network-only",
       });
-      const data = await response.json();
-
-      if (!response.ok) {
-        setError(data.message || "Could not load notes.");
-        return;
-      }
-
       setNotes(data.notes || []);
-    } catch (_error) {
-      setError("Could not reach notes API.");
+    } catch (requestError) {
+      setError(requestError.message || "Could not reach notes API.");
     } finally {
       setLoading(false);
     }
@@ -149,7 +199,7 @@ function NotesPage({ user, onLogout }) {
 
   useEffect(() => {
     loadNotes();
-  }, []);
+  }, [client]);
 
   async function handleCreateNote(event) {
     event.preventDefault();
@@ -162,39 +212,29 @@ function NotesPage({ user, onLogout }) {
       .filter(Boolean);
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/notes`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({
+      const { data } = await client.mutate({
+        mutation: CREATE_NOTE_MUTATION,
+        variables: {
           title,
           text,
           sharedWithEmails,
-        }),
+        },
       });
-      const data = await response.json();
-
-      if (!response.ok) {
-        setError(data.message || "Could not create note.");
-        return;
-      }
 
       setTitle("");
       setText("");
       setSharedWith("");
-      setNotes((currentNotes) => [data.note, ...currentNotes]);
-    } catch (_error) {
-      setError("Could not reach server.");
+      setNotes((currentNotes) => [data.createNote, ...currentNotes]);
+    } catch (requestError) {
+      setError(requestError.message || "Could not reach server.");
     } finally {
       setSubmitting(false);
     }
   }
 
   async function handleLogout() {
-    await fetch(`${API_BASE_URL}/api/auth/logout`, {
-      method: "POST",
-      credentials: "include",
-    });
+    await client.mutate({ mutation: LOGOUT_MUTATION });
+    await client.clearStore();
     onLogout();
   }
 
@@ -268,6 +308,7 @@ function NotesPage({ user, onLogout }) {
 }
 
 function AdminPage() {
+  const client = useApolloClient();
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -275,26 +316,20 @@ function AdminPage() {
   useEffect(() => {
     async function loadUsers() {
       try {
-        const response = await fetch(`${API_BASE_URL}/api/admin/users`, {
-          credentials: "include",
+        const { data } = await client.query({
+          query: ADMIN_USERS_QUERY,
+          fetchPolicy: "network-only",
         });
-        const data = await response.json();
-
-        if (!response.ok) {
-          setError(data.message || "Could not load users.");
-          return;
-        }
-
-        setUsers(data.users || []);
-      } catch (_error) {
-        setError("Could not reach admin API.");
+        setUsers(data.adminUsers || []);
+      } catch (requestError) {
+        setError(requestError.message || "Could not reach admin API.");
       } finally {
         setLoading(false);
       }
     }
 
     loadUsers();
-  }, []);
+  }, [client]);
 
   return (
     <main>
